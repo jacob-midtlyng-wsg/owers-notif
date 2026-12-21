@@ -1,0 +1,48 @@
+{
+	"slug": "dev",
+	"enabled": true,
+	"dry_run": true,
+	"dry_run_contact_ids": [],
+
+	"portal_url": "https://woodlandsg.maps.arcgis.com",
+	"org_id": "RY3UshiMOlDvM2Be",
+	"arcgis_client_id": "otlShXW42jEKRVXx",
+	"allowed_origins": [],
+	"allowed_group_ids": [],
+	"notify_created_after": 1797811200000,
+
+	"service_url": "https://services7.arcgis.com/RY3UshiMOlDvM2Be/arcgis/rest/services/owers_exb_sandbox/FeatureServer",
+	"incident": { "layer_id": 0, "type_field": "Status", "watershed_field": "Watershed" },
+	"update": { "layer_id": 6 },
+	"watershed": { "layer_id": 5, "uid_field": "GlobalID", "name_field": "Name" },
+	"contact_watersheds": { "table_id": 8, "contact_field": "Contact_ID", "watershed_field": "Watershed_ID" },
+	"contacts": {
+		"table_id": 7,
+		"uid_field": "GlobalID",
+		"email_field": "Email",
+		"mobile_phone_field": "Mobile_Phone",
+		"notify_email_field": "Notify_Via_Email",
+		"notify_text_field": "Notify_Via_Text",
+		"yes_value": "Yes",
+		"subscriptions_field": "Notification_Subscriptions",
+		"first_name_field": "First_Name",
+		"last_name_field": "Last_Name"
+	},
+
+	"incident_classes": {
+		"Active": "real",
+		"Test": "test",
+		"Historical": null
+	},
+	"subscriptions": {
+		"N/A": [],
+		"Never": [],
+		"New Incidents": ["new_incident:real"],
+		"New Incidents and Incident Updates": ["*:real"],
+		"New Incidents, Incident Updates and Test Incidents": ["*:real", "*:test"],
+		"New Incidents, Incident Updates, Test Incidents, and Automated Test Incidents": ["*:real", "*:test", "*:automated_test"]
+	},
+
+	"site_url": "https://owers-upgrade-qa.arcgiscms.com",
+	"incident_url_template": "{site}/dashboard?incident={OBJECTID}"
+}

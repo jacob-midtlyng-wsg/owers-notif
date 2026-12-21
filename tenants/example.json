@@ -1,0 +1,55 @@
+{
+	"slug": "example",
+	"enabled": true,
+	"dry_run": true,
+	"dry_run_contact_ids": ["CCCCCCCC-0000-0000-0000-000000000001"],
+
+	"portal_url": "https://www.arcgis.com",
+	"org_id": "EXAMPLEORGID",
+	"arcgis_client_id": "EXAMPLECLIENTID",
+	"allowed_origins": ["https://owers.example.com"],
+	"allowed_group_ids": [],
+	"notify_created_after": 1797581755127,
+
+	"service_url": "https://services.arcgis.com/EXAMPLEORGID/arcgis/rest/services/owers/FeatureServer",
+	"incident": { "layer_id": 0, "type_field": "Status", "watershed_field": "Watershed" },
+	"update": { "layer_id": 6 },
+	"watershed": { "layer_id": 5, "uid_field": "GlobalID", "name_field": "Name" },
+	"contact_watersheds": { "table_id": 8, "contact_field": "Contact_ID", "watershed_field": "Watershed_ID" },
+	"contacts": {
+		"table_id": 7,
+		"uid_field": "GlobalID",
+		"email_field": "Email",
+		"mobile_phone_field": "Mobile_Phone",
+		"notify_email_field": "Notify_Via_Email",
+		"notify_text_field": "Notify_Via_Text",
+		"yes_value": "Yes",
+		"subscriptions_field": "Notification_Subscriptions",
+		"first_name_field": "First_Name",
+		"last_name_field": "Last_Name"
+	},
+
+	"incident_classes": {
+		"Active": "real",
+		"Test": "test",
+		"Historical": null
+	},
+	"subscriptions": {
+		"N/A": [],
+		"Never": [],
+		"New Incidents": ["new_incident:real"],
+		"New Incidents and Incident Updates": ["*:real"],
+		"New Incidents, Incident Updates and Test Incidents": ["*:real", "*:test"],
+		"New Incidents, Incident Updates, Test Incidents, and Automated Test Incidents": ["*:real", "*:test", "*:automated_test"]
+	},
+
+	"site_url": "https://owers.example.com",
+	"incident_url_template": "{site}/dashboard?incident={OBJECTID}",
+
+	"email": { "from": "owers@example.com", "from_name": "OWERS", "template_id": "d-00000000000000000000000000000000" },
+	"sms": {
+		"from": "MG00000000000000000000000000000000",
+		"studio_flow_sid": "FW00000000000000000000000000000000",
+		"twilio_account_sid": "AC00000000000000000000000000000000"
+	}
+}

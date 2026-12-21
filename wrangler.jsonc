@@ -1,0 +1,63 @@
+// OWERS Notifications Worker. Design: DESIGN.md
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "owers-notification-worker",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-20",
+	"compatibility_flags": ["nodejs_compat"],
+
+	"observability": {
+		"enabled": true,
+		"logs": { "enabled": true, "head_sampling_rate": 1 },
+		// low volume: trace everything
+		"traces": { "enabled": true, "head_sampling_rate": 1 }
+	},
+
+	// Ledger: events, deliveries, trigger_log, poll_state (migrations/)
+	// TODO(deploy): `wrangler d1 create owers-notification-worker`, then paste its database_id here
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "owers-notification-worker",
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "migrations"
+		}
+	],
+
+	// Operator settings edited in the dashboard without a deploy:
+	//   alerts:global          JSON array of emails, alerts for every tenant
+	//   alerts:tenant:{slug}   JSON array of emails, that tenant's alerts only
+	// TODO(deploy): `wrangler kv namespace create SETTINGS`, then paste its id here
+	"kv_namespaces": [
+		{ "binding": "SETTINGS", "id": "00000000000000000000000000000000" }
+	],
+
+	// One message per claimed event. Retries with backoff; exhausted -> DLQ -> admin alert
+	"queues": {
+		"producers": [{ "binding": "EVENTS", "queue": "owers-notification-events" }],
+		"consumers": [
+			{
+				"queue": "owers-notification-events",
+				"max_batch_size": 5,
+				"max_batch_timeout": 1,
+				"max_retries": 8,
+				"retry_delay": 30,
+				"dead_letter_queue": "owers-notification-events-dlq"
+			},
+			{ "queue": "owers-notification-events-dlq", "max_batch_size": 10, "max_batch_timeout": 5 }
+		]
+	},
+
+	// Poller, stuck-event requeue, heartbeat
+	"triggers": { "crons": ["* * * * *"] },
+
+	"vars": {
+		// used when the SETTINGS alert lists can't be read
+		"ALERT_FALLBACK_EMAIL": "dev@example.com"
+	}
+
+	// Secrets (never here). One set per tenant, suffixed with the tenant slug in
+	// upper case, '-' -> '_' (src/tenants/secrets.ts):
+	//   ARCGIS_CLIENT_SECRET__<SLUG>, SENDGRID_API_KEY__<SLUG>,
+	//   TWILIO_AUTH_TOKEN__<SLUG>, WEBHOOK_SIGNATURE_KEY__<SLUG>
+}
