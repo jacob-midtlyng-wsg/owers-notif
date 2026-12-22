@@ -1,0 +1,1 @@
+{{#equals incident_class "automated_test"}}[AUTOMATED TEST] {{else}}{{#equals incident_class "test"}}[TEST] {{/equals}}{{/equals}}OWERS {{#equals event_type "incident_update"}}incident update{{else}}new incident{{/equals}}: {{incident.Incident_Name}} ({{watershed.name}})

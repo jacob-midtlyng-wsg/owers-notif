@@ -91,13 +91,29 @@ incidents.
    - SMS goes to contacts with Notify via Text = Yes and a mobile phone. The number is
      normalized to E.164 (US default); an unparseable number is logged and skipped.
 4. **Build the template data (§5)** once per event, plus a `recipient` block per contact.
-5. **Send:**
+5. **Send** (`src/pipeline/send.ts`):
    - **Email:** one SendGrid Mail Send call with one personalization per recipient (up to
-     1000 per call).
-   - **SMS:** one Twilio Studio execution per recipient, throttled under the 20/s account
-     limit. A 409 (that contact already has an active execution) is retried with backoff.
+     1000 per call). If SendGrid refuses an address, the whole request fails, so the Worker
+     resends to each contact separately and only the bad address fails.
+   - **SMS:** one Twilio Studio execution per recipient: at most 5 in flight and about 16
+     started per second (the account limit is 20/s). A 409 (that contact already has an
+     active execution) or a 429 is retried in place twice, then left for the queue retry.
+   - **Failures are sorted** (`src/providers/errors.ts`):
+     - *contact:* the address was refused. That delivery is marked failed, everyone else is
+       sent, and a warning alert lists the contacts by OBJECTID.
+     - *config:* bad key, unverified sender, missing template or flow. Nothing more is tried
+       on that channel, a critical alert goes out, and the event retries, so a fix within the
+       retry window still sends.
+     - *transient:* outage or rate limit. The event retries.
+   - **Dry run:** every delivery except those to `dry_run_contact_ids` is recorded as
+     `suppressed`.
 6. **Record:** one `deliveries` row per (event, contact, channel), with the provider id or
    the error. A retry sends only to rows that are not yet `sent`.
+   - `sent` means **accepted by the provider**, not delivered. Delivery results are in
+     SendGrid's Activity Feed and Twilio's logs.
+   - Studio reports a refused number or a STOP inside the flow, after the execution
+     started, so the Worker never sees those.
+   - The event ends `done` with a summary such as `email: 40 sent; text: 31 sent, 1 refused`.
 
 **Delivery semantics: at least once.** A crash between a provider accepting a send and the
 Worker recording it can cause one duplicate on retry. That is the right failure mode for
@@ -137,8 +153,14 @@ emergency alerts.
     captured before verification is coded. Until then the endpoint accepts and logs
     deliveries but does not trust them. It only claims; the pipeline re-reads from ArcGIS
     anyway.
-- **Secrets:** Worker secrets, one set per tenant: ArcGIS client secret, SendGrid key,
-  Twilio auth token, webhook signature key.
+- **Secrets:** Worker secrets, one set per tenant: ArcGIS client secret, SendGrid API key,
+  Twilio API key secret, webhook signature key.
+  - Twilio uses an **API key** (`SK…`, restricted if possible), never the account auth
+    token.
+  - Admin alerts use their own SendGrid key (`ALERT_SENDGRID_API_KEY`). That way an alert
+    such as "the customer's SendGrid key was revoked" can still be emailed.
+  - Whoever holds a key sets it with `wrangler secret put` (or in `.dev.vars` locally). Keys
+    are never sent through chat or email.
 
 ## 5. Template data: the same for email and SMS
 
@@ -166,8 +188,9 @@ can cover every case**, branching on these fields.
   "incident_fields": [                   // same values, in layer field order, with aliases:
     {"name": "Incident_Name", "label": "Incident Name", "value": "jm test"}  // lets a template print
   ],                                     // "all fields" like the legacy text, and pick up new fields itself
-  "watershed": {"name": "McKenzie"},
-  "update": { … }, "update_fields": [ … ],  // only for incident_update; same shape
+  "incident_fields_filled": [ … ],       // same, without empty values
+  "watershed": {"name": "McKenzie"},      // incident.<watershed_field> is also the name
+  "update": { … }, "update_fields": [ … ], "update_fields_filled": [ … ],  // only for incident_update
   "recipient": {"first_name": "…", "last_name": "…", "subscription": "…"}
 }
 ```
@@ -176,6 +199,15 @@ Rules:
 - Null values become `""`.
 - Raw values are also passed (`incident_raw`) for templates that need codes.
 - System fields are left out: OBJECTID, GlobalID, editor tracking and Shape.
+
+- `is_real` is also passed. Field reference for template authors:
+  `provider-templates/README.md`.
+- **In Studio, branch on the text fields** (`flow.data.incident_class == "test"`), not on
+  the booleans. It's unverified whether Studio keeps JSON true/false as booleans, and the
+  string `"false"` is truthy in Liquid.
+
+**Starter templates** (`provider-templates/`): the SendGrid HTML and subject, and a Studio
+flow to import. A test checks that they use only fields the Worker sends.
 
 A template reproducing the legacy text would be:
 `{% if flow.data.is_automated_test %}THIS IS AN AUTOMATED TEST INCIDENT - {% endif %}View Incident: {{flow.data.incident_url}}` followed by a
@@ -292,7 +324,9 @@ Plan:
 ## 9. Operations
 
 - **Admin alerts** are operator emails about the Worker itself, sent through SendGrid with
-  a plain built-in message (no customer template). Recipients are stored in **Workers KV**
+  a plain built-in message (no customer template), using `ALERT_SENDGRID_API_KEY` from
+  `ALERT_FROM_EMAIL`. Every alert is also logged at error level. If the email fails, the
+  alert is not throttled, so the next occurrence tries again. Recipients are stored in **Workers KV**
   and can be edited at any time in the Cloudflare dashboard, with no deploy:
   - `alerts:global` is a JSON array of emails (the dev team) that receives alerts for every
     tenant.
@@ -301,7 +335,10 @@ Plan:
   - KV changes reach every location within about 60 seconds.
   - If KV can't be read, alerts fall back to the `ALERT_FALLBACK_EMAIL` var.
 - Admin alerts are sent for:
-  - an event in the dead-letter queue
+  - an event in the dead-letter queue (FAILED, or PARTLY FAILED with the sent counts)
+  - a SendGrid or Twilio config problem (key, sender, template or flow), or a channel the
+    tenant hasn't set up
+  - contact addresses refused by a provider (warning, by OBJECTID)
   - an unmapped subscription or incident type value
   - an ArcGIS auth failure
   - a deactivated webhook
@@ -315,7 +352,7 @@ Plan:
   - the attempt and which trigger reported it
   - which record was loaded (OBJECTID, GlobalID, creation time)
   - the type value and the class it maps to
-  - recipient counts, and each contact left out with the reason and their name
+  - recipient counts, and each contact left out with the reason (by OBJECTID and GlobalID)
   - bad emails or phones per contact, and stale watershed links
   - every error, with its ArcGIS code, URL, request parameters (never tokens), response
     snippet and stack
@@ -357,3 +394,32 @@ Decided (2026-12-20):
   and the backstop; webhooks are optional.
 - **"Test Incidents" includes updates to test incidents.**
 - **Admin alert recipients are stored in Workers KV** (§9).
+
+Decided (2026-12-21):
+- **No PII outside ArcGIS** (§9).
+- **QA site:** `https://owers-upgrade-qa.arcgiscms.com`. The repo is `OWERS-notification-worker`;
+  Cloudflare and npm names are lowercase (`owers-notification-worker`).
+- **Twilio account:** each customer has its own Twilio account, set up when they join.
+  Today's account is used only by this customer.
+  - The existing A2P-registered setup stays untouched.
+  - Customer staff get the built-in **Studio Admin** role (Studio pages only) to edit the
+    flow.
+  - The SMS wording rules are agreed with the customer directly.
+- **Email sender:** `OWERS@woodlandsg.com`, with domain authentication on `woodlandsg.com`
+  (the developer has DNS access).
+- **Send history** lives in SendGrid and Twilio. Studio keeps executions for 30 days; the
+  customer will say how far back they need. If 30 days isn't enough, a monthly export is
+  added.
+  - The Worker keeps only provider ids per contact OBJECTID, enough to find any send while
+    the provider still has it.
+  - No delivery webhooks for now.
+- **Provider setup and test plan:** `docs/provider-setup.md`.
+
+Open:
+- SendGrid plan (the manager mentioned ~$20/month, likely Essentials). Limited teammate
+  permissions for customer staff need Pro.
+- To verify on the real accounts (`docs/provider-setup.md` §4):
+  - Liquid in the Send Message body
+  - From as `MG…` vs a number
+  - restricted key permissions
+  - the Studio Admin role's actual reach

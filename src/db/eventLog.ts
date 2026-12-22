@@ -14,7 +14,7 @@
 import { error as logError, errMessage, log, warn } from '../util/log'
 
 export type LogLevel = 'info' | 'warn' | 'error'
-export type LogStep = 'claim' | 'attempt' | 'load' | 'classify' | 'recipients' | 'alert' | 'retry' | 'final'
+export type LogStep = 'claim' | 'attempt' | 'load' | 'classify' | 'recipients' | 'data' | 'send' | 'alert' | 'retry' | 'final'
 
 export interface EventLogger {
 	info(step: LogStep, message: string, detail?: Record<string, unknown>): Promise<void>

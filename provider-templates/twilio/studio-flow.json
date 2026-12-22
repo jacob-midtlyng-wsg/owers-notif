@@ -1,0 +1,35 @@
+{
+	"description": "OWERS incident notification (one text per execution). The Worker starts it through the REST API with the template data in flow.data.",
+	"states": [
+		{
+			"name": "Trigger",
+			"type": "trigger",
+			"transitions": [
+				{ "event": "incomingMessage" },
+				{ "event": "incomingCall" },
+				{ "event": "incomingConversationMessage" },
+				{ "next": "send_notification", "event": "incomingRequest" },
+				{ "event": "incomingParent" }
+			],
+			"properties": { "offset": { "x": 0, "y": 0 } }
+		},
+		{
+			"name": "send_notification",
+			"type": "send-message",
+			"transitions": [
+				{ "event": "sent" },
+				{ "event": "failed" }
+			],
+			"properties": {
+				"offset": { "x": 40, "y": 220 },
+				"service": "{{trigger.message.InstanceSid}}",
+				"channel": "{{trigger.message.ChannelSid}}",
+				"from": "{{flow.channel.address}}",
+				"to": "{{contact.channel.address}}",
+				"body": "{% if flow.data.incident_class == \"automated_test\" %}THIS IS AN AUTOMATED TEST INCIDENT - {% elsif flow.data.incident_class == \"test\" %}THIS IS A TEST INCIDENT - {% endif %}{% if flow.data.event_type == \"incident_update\" %}INCIDENT UPDATE - {% endif %}View Incident: {{flow.data.incident_url}}\nIncident Name: '{{flow.data.incident.Incident_Name}}'\nWatershed: '{{flow.data.watershed.name}}'\n{% if flow.data.event_type == \"incident_update\" %}Update: '{{flow.data.update.Notes}}'\nUpdate By: '{{flow.data.update.Entered_By}}'\n{% endif %}Entered By: '{{flow.data.incident.entered_by}}'\nEntered By Phone: '{{flow.data.incident.entered_by_phone}}'\nReporter: '{{flow.data.incident.Reporter}}'\nReporter Phone: '{{flow.data.incident.Reporter_Phone}}'\nRiver: '{{flow.data.incident.River}}'\nRiver Mile: '{{flow.data.incident.River_Mile}}'\nRoad: '{{flow.data.incident.Road}}'\nRoad Mile: '{{flow.data.incident.Road_Mile}}'\nSeverity: '{{flow.data.incident.Severity}}'\nMaterial: '{{flow.data.incident.Material}}'\nOther Material: '{{flow.data.incident.Material_Other}}'\nAmount: '{{flow.data.incident.Amount}}'\nNotes: '{{flow.data.incident.Notes}}'"
+			}
+		}
+	],
+	"initial_state": "Trigger",
+	"flags": { "allow_concurrent_calls": true }
+}

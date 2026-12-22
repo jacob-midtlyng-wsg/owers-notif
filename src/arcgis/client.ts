@@ -52,7 +52,7 @@ export interface LayerInfo {
 	globalIdField?: string
 	fields: FieldInfo[]
 	relationships?: RelationshipInfo[]
-	editFieldsInfo?: { creationDateField?: string } | null
+	editFieldsInfo?: { creationDateField?: string, creatorField?: string, editDateField?: string, editorField?: string } | null
 	maxRecordCount?: number
 }
 

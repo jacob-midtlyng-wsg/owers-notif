@@ -24,7 +24,10 @@ const f = (name: string, type = 'esriFieldTypeString'): FieldInfo => ({ name, al
 const incidents: LayerInfo = {
 	id: 0, name: 'Incidents', objectIdField: 'OBJECTID', globalIdField: 'GlobalID',
 	fields: [f('OBJECTID', 'esriFieldTypeOID'), f('GlobalID', 'esriFieldTypeGlobalID'), f('Incident_Name'),
-		f('Status'), f('Watershed', 'esriFieldTypeGUID'), f('created_date', 'esriFieldTypeDate')],
+		f('Status'), f('Watershed', 'esriFieldTypeGUID'), f('created_date', 'esriFieldTypeDate'),
+		{ ...f('Severity'), domain: { type: 'codedValue', codedValues: [{ code: 'U', name: 'Unknown' }, { code: 'H', name: 'High' }] } },
+		f('Incident_Date', 'esriFieldTypeDate'), f('River_Mile', 'esriFieldTypeDouble'), f('Notes'),
+		f('Shape__Area', 'esriFieldTypeDouble')],
 	relationships: [{ id: 3, relatedTableId: 6, role: 'esriRelRoleOrigin', keyField: 'GlobalID', cardinality: 'esriRelCardinalityOneToMany' }],
 	editFieldsInfo: { creationDateField: 'created_date' },
 	maxRecordCount: 1000,
@@ -48,6 +51,12 @@ const contacts: LayerInfo = {
 	maxRecordCount: 2,
 }
 
+const watersheds: LayerInfo = {
+	id: 5, name: 'Watersheds', objectIdField: 'OBJECTID', globalIdField: 'GlobalID',
+	fields: [f('OBJECTID', 'esriFieldTypeOID'), f('GlobalID', 'esriFieldTypeGlobalID'), f('Name')],
+	maxRecordCount: 1000,
+}
+
 const contactWatersheds: LayerInfo = {
 	id: 8, name: 'Contact_Watersheds', objectIdField: 'OBJECTID',
 	fields: [f('Contact_ID', 'esriFieldTypeGUID'), f('Watershed_ID', 'esriFieldTypeGUID')],
@@ -63,7 +72,8 @@ const C = (n: number, first: string, sub: string | null, email: string | null, e
 export function serviceLayers(): Record<number, FakeLayer> {
 	return {
 		0: { info: incidents, rows: [
-			{ OBJECTID: 1, GlobalID: INC_REAL, Incident_Name: 'real', Status: 'Active', Watershed: W1, created_date: 1797600000000 },
+			{ OBJECTID: 1, GlobalID: INC_REAL, Incident_Name: 'real', Status: 'Active', Watershed: W1, created_date: 1797600000000,
+				Severity: 'U', Incident_Date: 1797600000000, River_Mile: 44.8, Notes: null, Shape__Area: 12.5 },
 			{ OBJECTID: 2, GlobalID: INC_TEST, Incident_Name: 'test', Status: 'Test', Watershed: W1.toLowerCase(), created_date: 1797600000000 },
 			{ OBJECTID: 3, GlobalID: INC_HIST, Incident_Name: 'old', Status: 'Historical', Watershed: W1, created_date: 1797600000000 },
 			{ OBJECTID: 4, GlobalID: INC_ODD, Incident_Name: 'odd', Status: 'Drill', Watershed: W1, created_date: 1797600000000 },
@@ -72,6 +82,10 @@ export function serviceLayers(): Record<number, FakeLayer> {
 		6: { info: updates, rows: [
 			{ OBJECTID: 1, GlobalID: UPD_REAL, Notes: 'update', Incident_GUID: INC_REAL.toLowerCase(), CreationDate: 1797600100000 },
 			{ OBJECTID: 2, GlobalID: UPD_ORPHAN, Notes: 'orphan', Incident_GUID: null, CreationDate: 1797600100000 },
+		] },
+		5: { info: watersheds, rows: [
+			{ OBJECTID: 1, GlobalID: W1, Name: 'McKenzie' },
+			{ OBJECTID: 2, GlobalID: W2, Name: 'Santiam' },
 		] },
 		7: { info: contacts, rows: [
 			C(1, 'Ann', 'New Incidents', 'ann@example.com', 'Yes', '(541) 555-1234', 'Yes'),

@@ -13,6 +13,9 @@ export default defineConfig({
 					// test-only: migrations applied in test/setup.ts
 					TEST_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, 'migrations')),
 					ARCGIS_CLIENT_SECRET__EXAMPLE: 'test-secret',
+					SENDGRID_API_KEY__EXAMPLE: 'SG.test-key',
+					TWILIO_API_KEY_SECRET__EXAMPLE: 'twilio-test-secret',
+					ALERT_SENDGRID_API_KEY: 'SG.alert-key',
 				},
 			},
 		})),

@@ -12,7 +12,6 @@ CREATE TABLE events (
 	object_id        INTEGER,
 	claimed_by       TEXT    NOT NULL,           -- direct | poller | webhook
 	-- queued -> processing -> done | skipped | failed
-	-- (resolved: recipients found, sending not built yet; removed with sending)
 	status           TEXT    NOT NULL DEFAULT 'queued',
 	status_detail    TEXT,                       -- skip reason or last error
 	event_type       TEXT,                       -- new_incident | incident_update

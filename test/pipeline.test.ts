@@ -14,6 +14,7 @@ import { resolveRecipients } from '../src/recipients/resolve'
 import { tenantSchema } from '../src/tenants/schema'
 import { normKey } from '../src/util/keys'
 import { fakeFetcher, fakeService, type FakeService } from './fakeArcgis'
+import { fakeAll, fakeProviders } from './fakeProviders'
 import {
 	contactId, INC_HIST, INC_NOWS, INC_ODD, INC_REAL, INC_TEST, serviceLayers, UPD_ORPHAN, UPD_REAL,
 } from './fixtures/service'
@@ -112,7 +113,7 @@ describe('resolveRecipients', () => {
 })
 
 describe('ledger and queue consumer', () => {
-	const deps = () => ({ fetcher: fakeFetcher(svc), tenantLookup: (s: string) => (s === 'example' ? tenant : undefined) })
+	const deps = () => ({ fetcher: fakeAll(svc, fakeProviders()), tenantLookup: (s: string) => (s === 'example' ? tenant : undefined), sleep: async () => {} })
 
 	// D1 and KV persist across tests in a file: start each from empty
 	beforeEach(async () => {
@@ -140,7 +141,7 @@ describe('ledger and queue consumer', () => {
 		const out = await processEvent(env, { eventId, tenant: 'example', kind: 'incident', globalId: normKey(INC_REAL)! }, deps())
 		expect(out).toEqual({ outcome: 'ack' })
 		expect(await getEvent(env.DB, eventId)).toMatchObject({
-			status: 'resolved', event_type: 'new_incident', incident_class: 'real', recipient_count: 3,
+			status: 'done', event_type: 'new_incident', incident_class: 'real', recipient_count: 3,
 			attempts: 1, record_created: 1797600000000,
 		})
 		// the unmapped subscription alert is throttled in KV
@@ -212,7 +213,11 @@ describe('ledger and queue consumer', () => {
 	it('alerts early when attempt 2 fails, not on attempt 1', async () => {
 		const eventId = (await claim('incident', INC_REAL))!
 		const msg = { eventId, tenant: 'example', kind: 'incident' as const, globalId: normKey(INC_REAL)! }
-		const broken = (async () => new Response('upstream exploded', { status: 502, statusText: 'Bad Gateway' })) as unknown as typeof fetch
+		// ArcGIS is down; SendGrid (for the alert email) is up
+		const providers = fakeAll(svc, fakeProviders())
+		const broken = (async (input: RequestInfo | URL, init?: RequestInit) => String(input).includes('sendgrid.com')
+			? providers(input, init)
+			: new Response('upstream exploded', { status: 502, statusText: 'Bad Gateway' })) as typeof fetch
 		const failing = { ...deps(), fetcher: broken }
 
 		expect(await processEvent(env, msg, failing)).toEqual({ outcome: 'retry', delaySeconds: 30 })
@@ -228,7 +233,7 @@ describe('ledger and queue consumer', () => {
 
 	it('dead-letter: marks failed and alerts with the attempt errors', async () => {
 		const eventId = (await claim('update', UPD_REAL))!
-		await failEvent(env, { eventId, tenant: 'example', kind: 'update', globalId: normKey(UPD_REAL)! })
+		await failEvent(env, { eventId, tenant: 'example', kind: 'update', globalId: normKey(UPD_REAL)! }, deps())
 		expect(await getEvent(env.DB, eventId)).toMatchObject({ status: 'failed' })
 		expect(await env.SETTINGS.get(`alert-sent:example:dlq:${eventId}`)).not.toBeNull()
 	})

@@ -14,10 +14,14 @@
  alerts once instead of on every incident. Each alert is also written to the
  event timeline.
 
- Email delivery goes through SendGrid and lands with the sending step; until
- then `sendAlertEmail` only logs (at error severity, so it shows in Workers Logs).
+ Sent through SendGrid with ALERT_SENDGRID_API_KEY from ALERT_FROM_EMAIL: a key
+ of its own, never a customer's, so "the customer's SendGrid key was revoked"
+ can still be reported. Every alert is also logged at error severity (Workers
+ Logs), so an alert that can't be emailed is still on record.
 */
+import type { Fetcher } from './arcgis/client'
 import { eventLogger } from './db/eventLog'
+import { sendTextMail } from './providers/sendgrid'
 import { error, errMessage, warn } from './util/log'
 
 export type AlertSeverity = 'warning' | 'critical'
@@ -98,26 +102,46 @@ export function renderAlert(a: Alert, now = Date.now()): string {
 	return lines.join('\n')
 }
 
-// replaced by the SendGrid implementation in the sending step
-async function sendAlertEmail(_env: Env, to: string[], subject: string, body: string): Promise<void> {
-	// recipient addresses are not logged: only how many
-	error('ADMIN ALERT (email not wired yet)', { recipientCount: to.length, subject, body })
+function alertSecret(env: Env): string | undefined {
+	const v = (env as unknown as Record<string, unknown>).ALERT_SENDGRID_API_KEY
+	return typeof v === 'string' && v !== '' ? v : undefined
+}
+
+/** true if emailed. Addresses are never logged: only how many */
+async function sendAlertEmail(env: Env, to: string[], a: Alert, body: string, fetcher: Fetcher): Promise<boolean> {
+	const subject = alertSubject(a)
+	error('ADMIN ALERT', { tenant: a.tenant, eventId: a.eventId, key: a.key, severity: a.severity, recipientCount: to.length, subject, body })
+	const apiKey = alertSecret(env)
+	if (!apiKey || !env.ALERT_FROM_EMAIL || to.length === 0) {
+		error('admin alert NOT emailed: ALERT_SENDGRID_API_KEY, ALERT_FROM_EMAIL or recipients missing',
+			{ hasKey: !!apiKey, hasFrom: !!env.ALERT_FROM_EMAIL, recipientCount: to.length, key: a.key })
+		return false
+	}
+	await sendTextMail(apiKey, { email: env.ALERT_FROM_EMAIL, name: 'OWERS Notifications' }, to.map(email => ({ email })),
+		subject, body, ['owers-alert', ...(a.tenant ? [a.tenant] : []), a.severity], fetcher)
+	return true
 }
 
 /** never throws: an alert failure must not break the pipeline */
-export async function raiseAlert(env: Env, alert: Alert): Promise<void> {
+export async function raiseAlert(env: Env, alert: Alert, fetcher: Fetcher = fetch): Promise<void> {
 	const timeline = alert.tenant ? eventLogger(env.DB, alert.tenant, alert.eventId ?? null) : null
+	const throttleKey = `alert-sent:${alert.tenant ?? '-'}:${alert.key}`
 	try {
-		const throttleKey = `alert-sent:${alert.tenant ?? '-'}:${alert.key}`
 		if (await env.SETTINGS.get(throttleKey)) {
 			await timeline?.info('alert', `Alert "${alert.title}" not re-sent: the same alert went out within the last hour.`, { key: alert.key })
 			return
 		}
 		await env.SETTINGS.put(throttleKey, String(Date.now()), { expirationTtl: THROTTLE_SECONDS })
 		const to = await alertRecipients(env, alert.tenant)
-		await sendAlertEmail(env, to, alertSubject(alert), renderAlert(alert))
-		await timeline?.warn('alert', `Admin alert sent to ${to.length} recipient(s): ${alert.title}`, { key: alert.key, severity: alert.severity, recipientCount: to.length })
+		const emailed = await sendAlertEmail(env, to, alert, renderAlert(alert), fetcher)
+		await timeline?.warn('alert', emailed
+			? `Admin alert emailed to ${to.length} recipient(s): ${alert.title}`
+			: `Admin alert raised but NOT emailed (alert email not configured; see Workers Logs): ${alert.title}`,
+		{ key: alert.key, severity: alert.severity, recipientCount: to.length, emailed })
 	} catch (e) {
-		error('raiseAlert failed', { error: errMessage(e), alert })
+		// not throttled: the next occurrence tries to email it again
+		await env.SETTINGS.delete(throttleKey).catch(() => undefined)
+		error('raiseAlert failed', { error: errMessage(e), key: alert.key, tenant: alert.tenant })
+		await timeline?.error('alert', `Admin alert could NOT be emailed: ${errMessage(e)}. Alert: ${alert.title}`, { key: alert.key })
 	}
 }

@@ -6,7 +6,7 @@
 import type { Kind } from '../records/load'
 
 export type TriggerSource = 'direct' | 'poller' | 'webhook'
-export type EventStatus = 'queued' | 'processing' | 'resolved' | 'done' | 'skipped' | 'failed'
+export type EventStatus = 'queued' | 'processing' | 'done' | 'skipped' | 'failed'
 
 export interface EventRow {
 	id: number

@@ -86,3 +86,14 @@ export async function loadRecord(client: ArcGISClient, tenant: Tenant, kind: Kin
 		createdAt: creationDate(update.layer, update.attributes),
 	}
 }
+
+/** the watershed's display name, or null if the key matches no watershed */
+export async function watershedName(client: ArcGISClient, tenant: Tenant, key: unknown): Promise<string | null> {
+	const norm = normKey(key)
+	const literal = norm ? guidLiteral(norm) : typeof key === 'string' || typeof key === 'number' ? sqlValue(key) : null
+	if (!literal) return null
+	const w = tenant.watershed
+	const rows = await client.query(w.layer_id, { where: `${w.uid_field} = ${literal}`, outFields: [w.name_field] })
+	const name = rows[0]?.[w.name_field]
+	return name == null ? null : String(name)
+}

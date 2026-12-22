@@ -1,7 +1,8 @@
 /*
- Queue consumer body: one claimed event -> load -> classify -> recipients.
- DESIGN.md §3. Sending (steps 4–6) is the next build step; for now the event
- ends 'resolved' with the recipient count, and the full resolution is logged.
+ Queue consumer body: one claimed event -> load -> classify -> recipients ->
+ template data -> send (src/pipeline/send.ts). DESIGN.md §3. The event ends
+ 'done' once every delivery is accepted or refused; anything not yet sent
+ (provider down, bad key) retries on the schedule in retry.ts.
 
  Every step is written to the event timeline (src/db/eventLog.ts) in plain
  English with exact detail, for a developer and a GIS analyst to read later.
@@ -17,10 +18,14 @@ import { ArcGISAuthError, ArcGISClient, type Attributes, type Fetcher, type Laye
 import { eventLogger, eventTimeline, type EventLogger } from '../db/eventLog'
 import { finishEvent, getEvent, startAttempt, type EventRow } from '../db/ledger'
 import { classify } from '../records/classify'
-import { globalIdField, loadRecord, type Kind } from '../records/load'
+import { globalIdField, loadRecord, watershedName, type Kind } from '../records/load'
 import { resolveRecipients, type Resolution } from '../recipients/resolve'
 import { getTenant, type Tenant } from '../tenants'
-import { MissingSecretError, secretKey, tenantSecret } from '../tenants/secrets'
+import type { EventType, IncidentClass } from '../tenants/schema'
+import { buildEventData, pickTemplate } from '../templates/data'
+import { deliveryCounts, describeCounts } from '../db/deliveries'
+import { sendAll, type SendOutcome } from './send'
+import { MissingSecretError, tenantSecret } from '../tenants/secrets'
 import { describeError, warn } from '../util/log'
 import {
 	describeDuration, EARLY_ALERT_AFTER_ATTEMPT, MAX_RETRIES, retryDelaySeconds, totalRetryWindowSeconds,
@@ -42,6 +47,8 @@ const NOT_FOUND_ATTEMPTS = 3
 export interface ProcessDeps {
 	fetcher?: Fetcher
 	tenantLookup?: (slug: string) => Tenant | undefined
+	// tests: skip the SMS pacing waits
+	sleep?: (ms: number) => Promise<void>
 }
 
 const ACK: Outcome = { outcome: 'ack' }
@@ -87,6 +94,7 @@ async function logResolution(t: EventLogger, tenant: Tenant, res: Resolution): P
 
 export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDeps = {}): Promise<Outcome> {
 	const tenant = (deps.tenantLookup ?? getTenant)(msg.tenant)
+	const fetcher = deps.fetcher ?? fetch
 	const ev = await startAttempt(env.DB, msg.eventId)
 	if (!ev) { warn('event row missing; message dropped', { ...msg }); return ACK }
 
@@ -112,7 +120,7 @@ export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDep
 			if (ev.attempts < NOT_FOUND_ATTEMPTS) {
 				await t.warn('load', `The ${recordLabel(msg.kind)} was not found in layer ${layerId}. It may not be visible yet; retrying.`,
 					{ layerId, serviceUrl: tenant.service_url })
-				return retryLater(env, t, ev, tenant, msg, 'record not found yet', null)
+				return retryLater(env, t, ev, tenant, msg, 'record not found yet', null, fetcher)
 			}
 			await t.error('final', `The ${recordLabel(msg.kind)} was still not found after ${ev.attempts} attempts; nobody was notified.`,
 				{ layerId, serviceUrl: tenant.service_url })
@@ -128,7 +136,7 @@ export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDep
 					`If it was deleted on purpose, no action is needed.`,
 				],
 				facts: { kind: msg.kind, globalId: msg.globalId, layerId, serviceUrl: tenant.service_url, reportedBy: ev.claimed_by },
-			})
+			}, fetcher)
 			return ACK
 		}
 		if (loaded.status === 'orphan') {
@@ -170,7 +178,7 @@ export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDep
 					`Developers: add it to incident_classes in tenants/${tenant.slug}.json and deploy.`,
 				],
 				facts: { incident: describeRecord(inc.layer, inc.attributes), typeField, typeValue: cls.typeValue, currentMapping: tenant.incident_classes },
-			})
+			}, fetcher)
 			await finishEvent(env.DB, ev.id, { status: 'skipped', detail: `unmapped type ${cls.typeValue}`, eventType: cls.eventType, recordCreated: loaded.createdAt })
 			return ACK
 		}
@@ -198,7 +206,7 @@ export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDep
 					'After fixing the data, a new update to the incident will notify normally; the original notification is not re-sent automatically.',
 				],
 				facts: { incident: describeRecord(inc.layer, inc.attributes) },
-			})
+			}, fetcher)
 		}
 		for (const code of res.unmappedSubscriptions) {
 			const who = res.skipped.filter(s => s.detail === code).map(s => `OBJECTID ${s.objectId ?? '?'} (GlobalID ${s.contactId})`)
@@ -214,16 +222,50 @@ export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDep
 					`If the value is a typo, correct it on the contacts listed below (Contacts table ${tenant.contacts.table_id}).`,
 				],
 				facts: { subscription: code, contactsAffectedByThisIncident: who, currentMapping: Object.keys(tenant.subscriptions) },
-			})
+			}, fetcher)
 		}
 		await logResolution(t, tenant, res)
 
-		// sending lands in the next build step
-		await t.info('final', `Recipients resolved (${res.recipients.length}). Sending is not built yet, so nothing was sent.`)
+		// --- template data ----------------------------------------------------------
+		let wsName = ''
+		if (res.watershedKey) {
+			const name = await watershedName(client, tenant, res.watershedKey)
+			if (name == null) {
+				await t.warn('data', `Watershed ${res.watershedKey} was not found in the Watersheds layer (${tenant.watershed.layer_id}); messages will show an empty watershed name.`)
+			}
+			wsName = name ?? ''
+		}
+		const data = buildEventData({
+			tenant, eventType: cls.eventType, incidentClass: cls.incidentClass,
+			incident: inc, update: loaded.update, watershedName: wsName, createdAt: loaded.createdAt,
+		})
+		// field names only: incident values can hold reporter names and phones
+		await t.info('data',
+			`Template data built: ${data.incident_fields.length} incident field(s)${data.update_fields ? ` and ${data.update_fields.length} update field(s)` : ''}, watershed "${wsName}", link ${data.incident_url}.`,
+			{ incident_url: data.incident_url, minutes_since_created: data.minutes_since_created, incidentFields: data.incident_fields.map(f => f.name), updateFields: data.update_fields?.map(f => f.name) })
+
+		// --- send ---------------------------------------------------------------------
+		const sent = await sendAll({
+			env, tenant, eventId: ev.id, kind: msg.kind, recordGlobalId: msg.globalId,
+			eventType: cls.eventType, incidentClass: cls.incidentClass, data, recipients: res.recipients, t,
+			fetcher: deps.fetcher, sleep: deps.sleep,
+		})
+		await alertSendProblems(env, tenant, ev.id, cls.eventType, cls.incidentClass, sent, fetcher)
+
+		const summary = describeCounts(sent.counts)
+		const unsent = sent.counts.email.pending + sent.counts.sms.pending
 		await finishEvent(env.DB, ev.id, {
-			status: 'resolved', eventType: cls.eventType, incidentClass: cls.incidentClass,
+			status: 'processing', eventType: cls.eventType, incidentClass: cls.incidentClass,
 			recipientCount: res.recipients.length, recordCreated: loaded.createdAt,
-			detail: res.noWatershed ? 'incident has no watershed' : null,
+		})
+		if (unsent > 0) {
+			const why = sent.configErrors[0]?.error.message
+				?? (sent.missingConfig.length ? `the tenant config has no ${sent.missingConfig.join('/')} settings` : 'provider unavailable')
+			return retryLater(env, t, ev, tenant, msg, `${unsent} delivery(ies) not sent (${summary}): ${why}`, null, fetcher)
+		}
+		await t.info('final', `Done. ${summary}.`, { counts: sent.counts })
+		await finishEvent(env.DB, ev.id, {
+			status: 'done', detail: summary + (res.noWatershed ? '; incident has no watershed' : ''),
 		})
 		return ACK
 	} catch (e) {
@@ -243,7 +285,7 @@ export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDep
 					'Is that account still active and licensed (Creator or higher)?',
 				],
 				facts: { portal: tenant.portal_url, clientId: tenant.arcgis_client_id, error: err },
-			})
+			}, fetcher)
 		}
 		if (e instanceof MissingSecretError) {
 			await raiseAlert(env, {
@@ -251,16 +293,71 @@ export async function processEvent(env: Env, msg: EventMessage, deps: ProcessDep
 				title: 'Worker secret missing; notifications are failing',
 				whatHappened: err.message,
 				whatItMeans: 'Nothing can be sent for this tenant until the secret is set.',
-				whatToCheck: [`Developers: npx wrangler secret put ${secretKey('ARCGIS_CLIENT_SECRET', tenant.slug)}`],
+				whatToCheck: [`Developers: npx wrangler secret put ${e.key}`],
 				facts: { error: err },
-			})
+			}, fetcher)
 		}
-		return retryLater(env, t, ev, tenant, msg, err.message, err)
+		return retryLater(env, t, ev, tenant, msg, err.message, err, fetcher)
+	}
+}
+
+const SENDGRID_CHECKS = (tenant: Tenant, templateId: string) => [
+	'SendGrid: Settings > API Keys. Does the key the Worker uses still exist, with Mail Send permission?',
+	`SendGrid: Settings > Sender Authentication. Is ${tenant.email?.from ?? '(no from address)'} a verified sender, or on an authenticated domain?`,
+	`SendGrid: Email API > Dynamic Templates. Does template ${templateId} exist, and does it have an active version?`,
+	'SendGrid: is the account active and within its plan\'s sending limit?',
+	`Developers: npm run check:providers -- ${tenant.slug}`,
+]
+const TWILIO_CHECKS = (tenant: Tenant, flowSid: string) => [
+	`Twilio Console: Account > API keys & tokens. Does API key ${tenant.sms?.api_key_sid ?? '(none)'} still exist in account ${tenant.sms?.account_sid ?? '(none)'}?`,
+	`Twilio Console: Studio > Flows. Does flow ${flowSid} exist in that account, and is it published?`,
+	`Is ${tenant.sms?.from ?? '(no from)'} a number or Messaging Service of the same account?`,
+	`Developers: npm run check:providers -- ${tenant.slug}`,
+]
+
+async function alertSendProblems(env: Env, tenant: Tenant, eventId: number, eventType: EventType, cls: IncidentClass,
+	sent: SendOutcome, fetcher: Fetcher): Promise<void> {
+	const pending = { email: sent.counts.email.pending, sms: sent.counts.sms.pending }
+	for (const channel of sent.missingConfig) {
+		await raiseAlert(env, {
+			tenant: tenant.slug, eventId, key: `missing_channel:${channel}`, severity: 'critical',
+			title: `${channel === 'email' ? 'Email' : 'Text'} sending is not set up; contacts are not getting ${channel === 'email' ? 'emails' : 'texts'}`,
+			whatHappened: `${pending[channel]} contact(s) should get this ${channel === 'email' ? 'email' : 'text'}, but tenants/${tenant.slug}.json has no "${channel}" settings.`,
+			whatItMeans: `Nobody gets ${channel === 'email' ? 'emails' : 'texts'} for this customer until it is set up. The other channel is unaffected.`,
+			whatToCheck: [`Developers: add the "${channel}" block to tenants/${tenant.slug}.json (see provider-templates/README.md) and deploy.`],
+			facts: { channel, waiting: pending[channel] },
+		}, fetcher)
+	}
+	for (const { channel, error } of sent.configErrors) {
+		const ref = channel === 'email'
+			? pickTemplate(tenant.email!.template_id, eventType, cls)
+			: pickTemplate(tenant.sms!.studio_flow_sid, eventType, cls)
+		await raiseAlert(env, {
+			tenant: tenant.slug, eventId, key: `provider_config:${error.provider}`, severity: 'critical',
+			title: `${error.provider === 'sendgrid' ? 'SendGrid' : 'Twilio'} refused to send; ${channel === 'email' ? 'emails' : 'texts'} are not going out`,
+			whatHappened: error.message,
+			whatItMeans: `${pending[channel]} ${channel === 'email' ? 'email(s)' : 'text(s)'} for this event are waiting. The Worker keeps retrying; if this is fixed within the retry window they go out on the next retry.`,
+			whatToCheck: channel === 'email' ? SENDGRID_CHECKS(tenant, ref) : TWILIO_CHECKS(tenant, ref),
+			facts: { channel, provider: error.provider, httpStatus: error.status, code: error.code, moreInfo: error.moreInfo, [channel === 'email' ? 'templateId' : 'flowSid']: ref, waiting: pending[channel] },
+		}, fetcher)
+	}
+	if (sent.contactFailures.length) {
+		await raiseAlert(env, {
+			tenant: tenant.slug, eventId, key: `contact_failures:${eventId}`, severity: 'warning',
+			title: `${sent.contactFailures.length} contact address(es) refused by SendGrid/Twilio`,
+			whatHappened: 'Everyone else was sent to, but the provider refused the address of these contacts, so they did not get this notification.',
+			whatItMeans: 'These contacts will keep missing notifications on that channel until their record is fixed.',
+			whatToCheck: [
+				`Open each contact below in the Contacts table (${tenant.contacts.table_id}) by OBJECTID and correct the email or mobile phone.`,
+				'A text refused because the person replied STOP can only be undone by them texting START.',
+			],
+			facts: { contacts: sent.contactFailures.map(f => `OBJECTID ${f.objectId ?? '?'} (GlobalID ${f.contactId}) ${f.channel}: ${f.error}`) },
+		}, fetcher)
 	}
 }
 
 async function retryLater(env: Env, t: EventLogger, ev: EventRow, tenant: Tenant, msg: EventMessage,
-	reason: string, err: ReturnType<typeof describeError> | null): Promise<Outcome> {
+	reason: string, err: ReturnType<typeof describeError> | null, fetcher: Fetcher): Promise<Outcome> {
 	const delaySeconds = retryDelaySeconds(ev.attempts)
 	const maxAttempts = MAX_RETRIES + 1
 	const giveUpAt = ev.claimed_at + totalRetryWindowSeconds() * 1000
@@ -281,28 +378,36 @@ async function retryLater(env: Env, t: EventLogger, ev: EventRow, tenant: Tenant
 			whatItMeans: `Contacts have NOT been notified yet. The Worker keeps retrying until about ${describeDuration(totalRetryWindowSeconds())} after the first attempt, and sends a final alert if it gives up. If the cause is fixed before then, notifications go out on the next retry with no action needed.`,
 			whatToCheck: [
 				'Is ArcGIS Online up? https://status.arcgis.com',
+				'Are SendGrid or Twilio having an outage? https://status.sendgrid.com and https://status.twilio.com',
 				'Did the feature service, its layers or its field names change recently (schema change, republish, renamed fields)?',
 				'Developers: read the error detail below and the event timeline.',
 			],
 			facts: { kind: msg.kind, globalId: msg.globalId, attemptsSoFar: ev.attempts, nextRetryInSeconds: delaySeconds, givesUpAround: new Date(giveUpAt).toISOString(), ...(err ? { error: err } : {}) },
-		})
+		}, fetcher)
 	}
 	return { outcome: 'retry', delaySeconds }
 }
 
 /** an event that exhausted its retries (DLQ consumer) */
-export async function failEvent(env: Env, msg: EventMessage): Promise<void> {
+export async function failEvent(env: Env, msg: EventMessage, deps: ProcessDeps = {}): Promise<void> {
+	const fetcher = deps.fetcher ?? fetch
 	const t = eventLogger(env.DB, msg.tenant, msg.eventId, { kind: msg.kind, globalId: msg.globalId })
 	const ev = await getEvent(env.DB, msg.eventId)
 	await finishEvent(env.DB, msg.eventId, { status: 'failed', detail: `retries exhausted; last error: ${ev?.status_detail ?? 'unknown'}` })
 	await t.error('final', `All ${ev?.attempts ?? '?'} attempts failed. Nobody has been notified about this ${recordLabel(msg.kind)}.`, { lastError: ev?.status_detail })
 
-	const errors = (await eventTimeline(env.DB, msg.eventId)).filter(r => r.level === 'error' && r.step === 'attempt')
+	const errors = (await eventTimeline(env.DB, msg.eventId)).filter(r => r.level === 'error' && (r.step === 'attempt' || r.step === 'send'))
+	const counts = await deliveryCounts(env.DB, msg.eventId)
+	const anySent = counts.email.sent + counts.sms.sent > 0
 	await raiseAlert(env, {
 		tenant: msg.tenant, eventId: msg.eventId, key: `dlq:${msg.eventId}`, severity: 'critical',
-		title: `Notification FAILED: nobody notified about a ${recordLabel(msg.kind)}`,
+		title: anySent
+			? `Notification PARTLY FAILED: some contacts not notified about a ${recordLabel(msg.kind)}`
+			: `Notification FAILED: nobody notified about a ${recordLabel(msg.kind)}`,
 		whatHappened: `Every attempt (${ev?.attempts ?? '?'}) to process ${recordLabel(msg.kind)} ${msg.globalId} failed over about ${describeDuration(totalRetryWindowSeconds())}. The Worker has stopped retrying.`,
-		whatItMeans: 'Contacts were NOT notified about this record. Someone must notify them manually or re-trigger it once the cause is fixed.',
+		whatItMeans: anySent
+			? `Only part of the notification went out (${describeCounts(counts)}). The contacts not sent to must be notified manually; the event timeline lists them by OBJECTID.`
+			: 'Contacts were NOT notified about this record. Someone must notify them manually or re-trigger it once the cause is fixed.',
 		whatToCheck: [
 			'Notify the responsible contacts directly if this is a real incident.',
 			'Read the attempt errors below; the first and last usually tell the story.',
@@ -311,7 +416,8 @@ export async function failEvent(env: Env, msg: EventMessage): Promise<void> {
 		facts: {
 			kind: msg.kind, globalId: msg.globalId, firstReportedBy: ev?.claimed_by,
 			firstReportedAt: ev ? new Date(ev.claimed_at).toISOString() : null,
+			deliveries: describeCounts(counts),
 			attemptErrors: errors.map(e => `${new Date(e.at).toISOString()}  ${e.message}`),
 		},
-	})
+	}, fetcher)
 }

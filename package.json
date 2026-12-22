@@ -10,7 +10,9 @@
     "test": "vitest run",
     "db:migrate:local": "wrangler d1 migrations apply owers-notification-worker --local",
     "db:migrate:remote": "wrangler d1 migrations apply owers-notification-worker --remote",
-    "check:tenant": "tsx scripts/check-tenant.ts"
+    "check:tenant": "tsx scripts/check-tenant.ts",
+    "check:providers": "tsx scripts/check-providers.ts",
+    "send:test": "tsx scripts/send-test.ts"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",

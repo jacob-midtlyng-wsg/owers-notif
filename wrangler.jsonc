@@ -53,11 +53,17 @@
 
 	"vars": {
 		// used when the SETTINGS alert lists can't be read
-		"ALERT_FALLBACK_EMAIL": "dev@example.com"
+		"ALERT_FALLBACK_EMAIL": "dev@example.com",
+		// sender of admin alert emails: a verified sender of the SendGrid
+		// account that ALERT_SENDGRID_API_KEY belongs to
+		"ALERT_FROM_EMAIL": "owers-alerts@example.com"
 	}
 
 	// Secrets (never here). One set per tenant, suffixed with the tenant slug in
 	// upper case, '-' -> '_' (src/tenants/secrets.ts):
 	//   ARCGIS_CLIENT_SECRET__<SLUG>, SENDGRID_API_KEY__<SLUG>,
-	//   TWILIO_AUTH_TOKEN__<SLUG>, WEBHOOK_SIGNATURE_KEY__<SLUG>
+	//   TWILIO_API_KEY_SECRET__<SLUG>, WEBHOOK_SIGNATURE_KEY__<SLUG>
+	// Plus one for admin alert emails, kept separate from every customer key so
+	// a revoked or broken customer key can still be reported:
+	//   ALERT_SENDGRID_API_KEY
 }

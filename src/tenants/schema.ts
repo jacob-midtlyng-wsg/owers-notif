@@ -27,6 +27,7 @@ const templateRef = z.union([
 	z.string().min(1),
 	z.object({ default: z.string().min(1) }).catchall(z.string().min(1)),
 ])
+export type TemplateRef = z.infer<typeof templateRef>
 
 export const tenantSchema = z.object({
 	slug: z.string().regex(/^[a-z0-9-]+$/, 'lower case letters, digits and -'),
@@ -105,19 +106,30 @@ export const tenantSchema = z.object({
 	site_url: z.url(),
 	incident_url_template: z.string().min(1),
 
-	// email and sms are required once sending is built (next step); optional
-	// until then so a tenant can be set up for the read-only checks first
+	// display time zone for date fields in template data
+	time_zone: z.string().default('America/Los_Angeles'),
+
+	// A tenant without email or sms resolves recipients but cannot send that
+	// channel: the event fails loudly (admin alert) rather than silently. Kept
+	// optional so a new tenant can be checked against ArcGIS before the
+	// providers are set up. DESIGN.md §5, provider-templates/README.md
 	email: z.object({
+		// a verified sender (single sender) or an address on an authenticated domain
 		from: z.email(),
 		from_name: z.string().default('OWERS'),
+		reply_to: z.email().optional(),
 		template_id: templateRef,
 	}).optional(),
 	sms: z.object({
-		// Messaging Service SID (MG...) or E.164 number. Messaging Service keeps
-		// A2P 10DLC queueing
-		from: z.string().min(1),
+		// passed as the execution's From: the Twilio number (E.164) or a
+		// Messaging Service SID (MG...). Studio exposes it as {{flow.channel.address}}
+		from: z.string().regex(/^(\+[1-9]\d{7,14}|MG[0-9a-f]{32})$/i, 'E.164 number or Messaging Service SID'),
 		studio_flow_sid: templateRef,
-		twilio_account_sid: z.string().regex(/^AC[0-9a-f]{32}$/i),
+		// a Twilio API key (SK...) of the account; its secret is the
+		// TWILIO_API_KEY_SECRET__<SLUG> Worker secret. Never the auth token
+		api_key_sid: z.string().regex(/^SK[0-9a-f]{32}$/i),
+		// for console links in alerts and the provider check
+		account_sid: z.string().regex(/^AC[0-9a-f]{32}$/i),
 	}).optional(),
 })
 
