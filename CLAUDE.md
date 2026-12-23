@@ -44,7 +44,8 @@ describes the ArcGIS data model. Its code-review rules do NOT apply here.
   `src/alerts.ts`: admin alerts (emailed through SendGrid with the alert key)
 - `provider-templates/`: starter SendGrid template and Studio flow, plus the field reference
 - `docs/provider-setup.md`: SendGrid and Twilio account settings and the test plan
-- `scripts/`: check-tenant, check-providers, send-test (run with tsx, read `.dev.vars`)
+- `scripts/`: check-tenant, check-providers, send-test (run with tsx, read `.dev.vars`);
+  `scripts/flowRoute.ts` follows a Studio flow's splits for each event/class combination
 - `tenants/*.json`: one per customer; `tenants/example.json` is used by tests
 - `test/fakeArcgis.ts` + `test/fixtures/service.ts`: in-memory feature service;
   `test/fakeProviders.ts`: in-memory SendGrid and Twilio

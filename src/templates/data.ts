@@ -136,6 +136,19 @@ export function forRecipient(data: EventTemplateData, r: Recipient): TemplateDat
 	return { ...data, recipient: { first_name: r.firstName, last_name: r.lastName, subscription: r.subscription } }
 }
 
+/**
+ * Text messages get every string on one line: a line break or tab (with the spaces around
+ * it), or a run of 4+ spaces, becomes a single space. Twilio Content Templates refuse such
+ * values, and the customer chose one-line texts over that risk (DESIGN.md §10). Empty
+ * values stay empty. Email data is not changed.
+ */
+export function smsSafe<T>(v: T): T {
+	if (typeof v === 'string') return v.replace(/[ ]*[\r\n\t][\s]*| {4,}/g, ' ') as T
+	if (Array.isArray(v)) return v.map(smsSafe) as T
+	if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, smsSafe(x)])) as T
+	return v
+}
+
 /** "{event_type}:{incident_class}" key, else default */
 export function pickTemplate(ref: string | ({ default: string } & Record<string, string>), eventType: EventType, cls: IncidentClass): string {
 	if (typeof ref === 'string') return ref

@@ -22,7 +22,7 @@ import { MAX_PERSONALIZATIONS, sendTemplateMail, type TemplatePersonalization } 
 import { createExecution, type TwilioAuth } from '../providers/twilio'
 import type { Kind } from '../records/load'
 import type { Recipient } from '../recipients/resolve'
-import { type EventTemplateData, forRecipient, pickTemplate } from '../templates/data'
+import { type EventTemplateData, forRecipient, pickTemplate, smsSafe } from '../templates/data'
 import type { EventType, IncidentClass, Tenant } from '../tenants/schema'
 import { MissingSecretError, type SecretName, tenantSecret } from '../tenants/secrets'
 import { normKey } from '../util/keys'
@@ -208,7 +208,7 @@ export async function sendAll(i: SendInput): Promise<SendOutcome> {
 			for (let attempt = 0; ; attempt++) {
 				if (state.stop) return
 				try {
-					const sid = await createExecution(auth, { flowSid, to: r.phone!, from: cfg.from, parameters: forRecipient(i.data, r) }, i.fetcher)
+					const sid = await createExecution(auth, { flowSid, to: r.phone!, from: cfg.from, parameters: smsSafe(forRecipient(i.data, r)) }, i.fetcher)
 					await setDeliveries(db, [row.id], 'sent', { providerId: sid })
 					started.push({ ...who(row.contact_id), executionSid: sid })
 					return

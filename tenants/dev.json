@@ -43,6 +43,13 @@
 		"New Incidents, Incident Updates, Test Incidents, and Automated Test Incidents": ["*:real", "*:test", "*:automated_test"]
 	},
 
+	"sms": {
+		"from": "+15418332774",
+		"studio_flow_sid": "FW944a3f7660ff757f9c1e72db49852e4b",
+		"api_key_sid": "SKdf16936208a4b054e3f0ea8c94b810e4",
+		"account_sid": "AC418133a9ad487a4683e0b8a4134d14bc"
+	},
+
 	"site_url": "https://owers-upgrade-qa.arcgiscms.com",
 	"incident_url_template": "{site}/dashboard?incident={OBJECTID}"
 }

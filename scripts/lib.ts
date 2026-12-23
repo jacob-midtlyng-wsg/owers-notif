@@ -49,8 +49,8 @@ export class Report {
 		console.log(`${icon[level]} ${message}`)
 	}
 	heading(text: string): void { console.log(`\n${text}`) }
-	finish(): never {
+	finish(): void {
 		console.log(`\n${this.errors ? `${this.errors} error(s)` : 'no errors'}, ${this.warnings} warning(s)`)
-		process.exit(this.errors ? 1 : 0)
+		process.exitCode = this.errors ? 1 : 0
 	}
 }

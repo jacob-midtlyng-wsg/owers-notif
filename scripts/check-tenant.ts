@@ -16,4 +16,4 @@ const icon = { ok: 'OK   ', warn: 'WARN ', error: 'ERROR' } as const
 for (const f of findings) console.log(`${icon[f.level]} ${f.message}`)
 const errors = findings.filter(f => f.level === 'error').length
 console.log(`\n${errors ? `${errors} error(s)` : 'no errors'}, ${findings.filter(f => f.level === 'warn').length} warning(s)`)
-process.exit(errors ? 1 : 0)
+process.exitCode = errors ? 1 : 0

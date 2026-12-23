@@ -10,7 +10,8 @@ import { eventTimeline } from '../src/db/eventLog'
 import { claimEvent, getEvent } from '../src/db/ledger'
 import { processEvent } from '../src/pipeline/process'
 import { redact } from '../src/providers/errors'
-import { buildEventData, forRecipient, incidentUrl, isSystemField, pickTemplate } from '../src/templates/data'
+import { COMBINATIONS, routeFor } from '../scripts/flowRoute'
+import { buildEventData, forRecipient, incidentUrl, isSystemField, pickTemplate, smsSafe } from '../src/templates/data'
 import { tenantSchema, type Tenant } from '../src/tenants/schema'
 import { normKey } from '../src/util/keys'
 import { fakeService, type FakeService } from './fakeArcgis'
@@ -67,6 +68,13 @@ describe('template data', () => {
 	})
 })
 
+describe('smsSafe', () => {
+	it('puts text values on one line, keeps empty values and non-strings', () => {
+		expect(smsSafe({ a: 'x\r\ny', b: 'x \n\n  y', c: 'x\ty', d: 'x    y', e: 'x   y', f: '', g: 3, h: [' a\nb'], i: null }))
+			.toEqual({ a: 'x y', b: 'x y', c: 'x y', d: 'x y', e: 'x   y', f: '', g: 3, h: [' a b'], i: null })
+	})
+})
+
 describe('redact', () => {
 	it('removes emails and phone numbers from provider messages', () => {
 		expect(redact("The 'To' number +15415551234 is not a valid phone number.")).toBe("The 'To' number [number] is not a valid phone number.")
@@ -100,6 +108,7 @@ describe('sending', () => {
 	const alertMails = () => p.mails.filter(m => m.auth === 'Bearer SG.alert-key')
 
 	it('sends email in one SendGrid request and one Studio execution per text', async () => {
+		svc.layers[0]!.rows.find(r => r.GlobalID === INC_REAL)!.Notes = 'Sheen at bridge.\r\n\tBoom    placed'
 		const { eventId, out } = await run(INC_REAL)
 		expect(out).toEqual({ outcome: 'ack' })
 
@@ -122,6 +131,9 @@ describe('sending', () => {
 		expect(p.executions[0]).toMatchObject({ flowSid: 'FW00000000000000000000000000000000', from: 'MG00000000000000000000000000000000' })
 		expect(p.executions[0]!.auth).toBe(`Basic ${btoa('SK00000000000000000000000000000000:twilio-test-secret')}`)
 		expect(p.executions[0]!.parameters).toMatchObject({ event_type: 'new_incident', incident: { Severity: 'Unknown' } })
+		// texts get one-line values (Content Templates refuse line breaks, tabs, 4+ spaces); email keeps them
+		expect(p.executions[0]!.parameters).toMatchObject({ incident: { Notes: 'Sheen at bridge. Boom placed' } })
+		expect(annData.incident.Notes).toBe('Sheen at bridge.\r\n\tBoom    placed')
 
 		expect(await deliveries(eventId)).toEqual([
 			{ contact_id: contactId(1), channel: 'email', status: 'sent', provider_id: expect.stringMatching(/^msg\d+$/), error: null },
@@ -238,13 +250,25 @@ describe('starter templates', async () => {
 	}), { contactId: '', objectId: null, firstName: 'A', lastName: 'B', subscription: 'S', attributes: {} })
 	const has = (path: string) => path.split('.').reduce<any>((o, k) => (o == null ? undefined : o[k]), data) !== undefined
 
-	it('the Studio body uses only fields the Worker sends', () => {
-		const send = flow.states.find(s => s.type === 'send-message')!
-		const body = (send.properties as { body: string }).body
-		const paths = [...body.matchAll(/flow\.data\.([\w.]+)/g)].map(m => m[1]!)
-		expect(paths.length).toBeGreaterThan(10)
-		for (const p of paths) expect(has(p), p).toBe(true)
-		expect((flow.states[0]!.transitions.find(t => t.event === 'incomingRequest') as { next?: string }).next).toBe(send.name)
+	const sends = flow.states.filter(s => s.type === 'send-message')
+	it('the starter flow routes each of the six combinations to its own message', () => {
+		expect(sends).toHaveLength(6)
+		for (const [eventType, cls] of COMBINATIONS) {
+			const route = routeFor(flow.states, { event_type: eventType, incident_class: cls })
+			expect(route.kind === 'send' && route.widget.name, `${eventType}:${cls}`).toBe(`${eventType}_${cls}`)
+		}
+		expect(routeFor(flow.states, { event_type: 'new_incident', incident_class: 'other' }).kind).toBe('none')
+	})
+	it('the starter messages have no Liquid logic and use only fields the Worker sends', () => {
+		for (const send of sends) {
+			const body = (send.properties as { body: string }).body
+			expect(body, send.name).not.toMatch(/{%/)
+			const paths = [...body.matchAll(/flow\.data\.([\w.]+)/g)].map(m => m[1]!)
+			expect(paths.length).toBeGreaterThan(10)
+			for (const p of paths) expect(has(p), `${send.name}: ${p}`).toBe(true)
+			expect(/^THIS IS A(N AUTOMATED)? TEST INCIDENT/.test(body), send.name).toBe(!send.name.endsWith('_real'))
+			expect(body.includes('flow.data.update.'), send.name).toBe(send.name.startsWith('incident_update'))
+		}
 	})
 	it('the email template and subject use only fields the Worker sends', () => {
 		const text = `${html}\n${subject}`.replace(/{{#each [\s\S]*?{{\/each}}/g, '')

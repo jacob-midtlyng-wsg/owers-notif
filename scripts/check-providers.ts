@@ -6,7 +6,8 @@
              active version; a sandbox-mode request is accepted (SendGrid
              validates it and delivers nothing)
    Twilio    the API key works; each Studio flow exists, is published and
-             valid, and its REST API trigger leads to a Send Message widget
+             valid, and each of the six combinations (new/update × real/test/
+             automated test) reaches a Send Message widget
    Alerts    the admin-alert key works
  Secrets from the environment or .dev.vars:
    SENDGRID_API_KEY__<SLUG>, TWILIO_API_KEY_SECRET__<SLUG>, ALERT_SENDGRID_API_KEY
@@ -17,6 +18,7 @@ import { getScopes, getTemplate, sendTemplateMail } from '../src/providers/sendg
 import { type FlowState, getFlow } from '../src/providers/twilio'
 import { buildEventData, forRecipient, type TemplateData } from '../src/templates/data'
 import type { TemplateRef, Tenant } from '../src/tenants/schema'
+import { COMBINATIONS, routeFor } from './flowRoute'
 import { loadTenantFile, readSecret, readVar, Report } from './lib'
 import { sampleIncident } from './sample'
 
@@ -85,12 +87,6 @@ async function sendgrid(t: Tenant): Promise<void> {
 	r.line('info', 'Not checkable here: whether the from address is verified or on an authenticated domain. send:test proves it.')
 }
 
-function describeFlow(states: FlowState[]): { trigger?: FlowState, sends: FlowState[], restNext?: string } {
-	const trigger = states.find(s => s.type === 'trigger')
-	const restNext = trigger?.transitions?.find(tr => tr.event === 'incomingRequest')?.next
-	return { trigger, sends: states.filter(s => s.type === 'send-message'), restNext }
-}
-
 async function twilio(t: Tenant): Promise<void> {
 	r.heading('Twilio Studio (customer text)')
 	if (!t.sms) { r.line('warn', `tenants/${t.slug}.json has no "sms" block: text is not set up`); return }
@@ -106,15 +102,33 @@ async function twilio(t: Tenant): Promise<void> {
 			if (flow.status !== 'published') r.line('error', `flow ${sid} is ${flow.status}: publish it; API executions run the published revision`)
 			else r.line('ok', `flow ${sid} is published`)
 			if (flow.valid === false) r.line('error', `flow ${sid} is not valid: ${JSON.stringify(flow.errors ?? [])}`)
-			const { sends, restNext } = describeFlow(flow.definition?.states ?? [])
+			const states = flow.definition?.states ?? []
+			const restNext = states.find(s => s.type === 'trigger')?.transitions?.find(tr => tr.event === 'incomingRequest')?.next
 			if (!restNext) r.line('error', `flow ${sid}: the trigger's "REST API" transition is not connected to anything, so executions do nothing`)
 			else r.line('ok', `flow ${sid}: REST API trigger goes to "${restNext}"`)
-			if (sends.length === 0) r.line('error', `flow ${sid} has no Send Message widget`)
-			for (const s of sends) {
+			// which message each combination reaches, as Studio would choose it
+			const reached = new Map<string, { widget: FlowState, combos: string[] }>()
+			for (const [eventType, cls] of COMBINATIONS) {
+				const combo = `${eventType}:${cls}`
+				const route = routeFor(states, { event_type: eventType, incident_class: cls })
+				if (route.kind === 'send') {
+					const entry = reached.get(route.widget.name) ?? { widget: route.widget, combos: [] }
+					entry.combos.push(combo)
+					reached.set(route.widget.name, entry)
+					r.line('ok', `${combo} → "${route.widget.name}"`)
+				} else if (route.kind === 'none') {
+					r.line('error', `${combo} reaches no Send Message widget (path: ${route.path.join(' → ') || 'none'}): these texts would be silently dropped`)
+				} else {
+					r.line('warn', `${combo}: can't follow the flow (${route.reason}); check this branch by hand or with send:test --as ${combo}`)
+				}
+			}
+			for (const { widget: s, combos } of reached.values()) {
 				const p = s.properties ?? {}
-				r.line('info', `Send Message "${s.name}": to ${String(p.to ?? '?')}, from ${String(p.from ?? '?')}${p.service ? `, service ${String(p.service)}` : ''}`)
-				r.line('info', `  body: ${String(p.body ?? '').replace(/\n/g, '\n        ')}`)
+				r.line('info', `Send Message "${s.name}" (${combos.join(', ')}): to ${String(p.to ?? '?')}, from ${String(p.from ?? '?')}${p.service ? `, service ${String(p.service)}` : ''}`)
+				if (p.body !== undefined) r.line('info', `  body: ${String(p.body).replace(/\n/g, '\n        ')}`)
+				else r.line('warn', `Send Message "${s.name}" has no custom body (Content Template?); this check can't show its text`)
 				if (p.to !== '{{contact.channel.address}}') r.line('warn', `Send Message "${s.name}" does not send to {{contact.channel.address}} (the execution's To)`)
+				if (String(p.body ?? '').includes('{%')) r.line('info', `  "${s.name}" contains Liquid logic ({% … %}); it works, but the starter flow keeps logic in the splits`)
 			}
 		} catch (e) {
 			if (e instanceof ProviderError && e.status === 403) {

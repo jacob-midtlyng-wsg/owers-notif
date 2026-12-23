@@ -202,16 +202,20 @@ Rules:
 
 - `is_real` is also passed. Field reference for template authors:
   `provider-templates/README.md`.
-- **In Studio, branch on the text fields** (`flow.data.incident_class == "test"`), not on
-  the booleans. It's unverified whether Studio keeps JSON true/false as booleans, and the
-  string `"false"` is truthy in Liquid.
+- **In Studio, branch on the text fields** (`flow.data.event_type`,
+  `flow.data.incident_class`), not on the booleans. It's unverified whether Studio keeps
+  JSON true/false as booleans, and the string `"false"` is truthy in Liquid.
+- **Texts get one-line values:** in `flow.data` only, a line break or tab (with the spaces
+  around it) or a run of 4+ spaces becomes one space (`smsSafe`). Empty stays `""`, shown
+  as `''` like legacy. Email data is unchanged.
 
 **Starter templates** (`provider-templates/`): the SendGrid HTML and subject, and a Studio
-flow to import. A test checks that they use only fields the Worker sends.
-
-A template reproducing the legacy text would be:
-`{% if flow.data.is_automated_test %}THIS IS AN AUTOMATED TEST INCIDENT - {% endif %}View Incident: {{flow.data.incident_url}}` followed by a
-`{% for f in flow.data.incident_fields %}` loop.
+flow to import. The flow branches with *Split Based On* widgets (event type, then incident
+class) into six Send Message widgets named `{event_type}_{incident_class}`, each with a
+plain legacy-style body: variables only, no Liquid tags. Tests check that each combination
+reaches its own message and that the messages use only fields the Worker sends;
+`check:providers` follows the live flow the same way and flags a combination that reaches
+no message (it would be silently dropped).
 
 **Tagging for history:**
 - SendGrid categories are `owers`, `{tenant}`, `{event_type}` and `{incident_class}`;
@@ -224,12 +228,11 @@ A template reproducing the legacy text would be:
 - Wording changes never require a Worker change. The customer publishes a new SendGrid
   version or Studio flow revision.
 
-**Why Studio rather than Content Templates for SMS:** Content Templates only substitute
-variables. They have no conditionals, so the "new vs update, test vs real" logic would move
-back into Worker code or into a mapping we maintain. Studio's Liquid has `if`, `case` and
-`for`, and a flow can also choose not to send. Cost: about $0.0025 per execution after 1,000
-free per month. *To verify early:* Liquid `{% if %}` inside the Send Message body. The docs
-show `{{ }}` but don't explicitly document tags there.
+**Why Studio custom messages rather than Content Templates for SMS** (decided 2026-12-23
+after trying both, §10): logic in the flow's split widgets, wording in each Send Message
+body. Content Templates need every variable mapped by hand in the widget, which would be a
+support burden. Liquid tags in a body work (verified) but intimidate non-developers. Cost:
+about $0.0025 per execution after 1,000 free per month.
 
 ## 6. Tenant config
 
@@ -415,11 +418,31 @@ Decided (2026-12-21):
   - No delivery webhooks for now.
 - **Provider setup and test plan:** `docs/provider-setup.md`.
 
+Decided (2026-12-23):
+- **SMS: logic in the flow, wording in plain custom messages.** The customer understands
+  data and variables but works through software; the goal is that they edit confidently on
+  their own.
+  - The branching (new vs update, real / test / automated test) is drawn in the Studio flow
+    with *Split Based On* widgets, visible and editable in the flow editor.
+  - Six Send Message widgets, one per combination, each with a custom body of plain text
+    and `{{flow.data.…}}` variables. No `{% %}` logic in message text.
+  - We agree a variable list with the customer (`provider-templates/README.md`).
+  - Tried and set aside: Content Templates. Each variable must be mapped by hand in the
+    widget, a new place needing support. Liquid tags in one body: they work, but logical
+    operators in the text would make customers hesitant.
+  - Texts get one-line values (line breaks, tabs, 4+ spaces become one space); empty values
+    show as `''` like legacy. Keeps Content Templates possible later.
+  - Customer staff need only **Studio Admin**. Edits go live when they click Publish.
+- Verified 2026-12-22/23 on the company A2P account:
+  - the six-message starter flow: imported, published, and every combination sent and read
+    correctly
+  - From as `+1…` and as the Messaging Service `MG…`
+  - a Restricted API key; a Studio Admin user's edit and publish being what the API runs
+  - Liquid `if/elsif` in a custom body (works, though no longer used)
+  - the test new-incident text arriving as one message
+
 Open:
 - SendGrid plan (the manager mentioned ~$20/month, likely Essentials). Limited teammate
   permissions for customer staff need Pro.
 - To verify on the real accounts (`docs/provider-setup.md` §4):
-  - Liquid in the Send Message body
-  - From as `MG…` vs a number
-  - restricted key permissions
-  - the Studio Admin role's actual reach
+  - the Studio Admin role's reach (can't see numbers, Messaging Services, Trust Hub)

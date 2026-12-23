@@ -6,7 +6,7 @@ SendGrid (email) or Twilio Studio (text). The wording lives in a SendGrid templa
 Studio flow, which the customer can edit.
 
 **Status of each item:** ✅ tested on a real account · 📄 from the Twilio/SendGrid docs, not
-yet tested by us. Everything below is 📄 until the test on 2026-12-22.
+yet tested by us. Testing began 2026-12-22 on the company A2P account.
 
 ## 1. SendGrid (email)
 
@@ -31,8 +31,8 @@ or A2P registration.
 
 | # | What | Settings | Status |
 |---|---|---|---|
-| T1 | **Studio flow** | Studio > Flows > Create new flow > *Import from JSON*. Paste `provider-templates/twilio/studio-flow.json`, then **Publish**. Name: `OWERS incident notification`. | 📄 |
-| T2 | **Sender** | The A2P-registered number (E.164, `+1…`), or the Messaging Service (`MG…`) it belongs to. The Worker passes it as the execution's *From*. Twilio's API docs say a Messaging Service SID is allowed there for SMS; we'll test which one the Send Message widget uses. | 📄 test |
+| T1 | **Studio flow** | Studio > Flows > Create new flow > *Import from JSON*. Paste `provider-templates/twilio/studio-flow.json`, then **Publish**. Name: `OWERS incident notification`. The flow splits on event type and incident class into six messages, one per combination. | ✅ 2026-12-23: imported, published, all six messages sent and read correctly |
+| T2 | **Sender** | The A2P-registered number (E.164, `+1…`), or the Messaging Service (`MG…`) it belongs to. The Worker passes it as the execution's *From*. Twilio's API docs say a Messaging Service SID is allowed there for SMS; we'll test which one the Send Message widget uses. | ✅ both deliver: `+1…` (2026-12-22) and `MG…` (2026-12-23) |
 | T3 | **API key for the Worker** | Account > API keys & tokens > Create API key. Prefer a *Restricted* key with Studio permissions to create Executions and read Flows. If restricted keys aren't offered, use a *Standard* key. **Never the account auth token.** Name: `owers-worker`. The secret is shown only once. | 📄 |
 | T4 | **Customer logins** | Invite customer staff with the built-in **Studio Admin** role. Twilio's docs describe it as "full access to create, read, update and delete Flows and view Execution logs … access to only Studio pages on the Console". Phone numbers, Messaging Services and A2P (Trust Hub) need separate roles, so they can't change those. | 📄 test |
 | T5 | **History** | Studio keeps each execution (who, when, the data, the message) for **30 days**. The docs don't give a retention period for the underlying message logs. If 30 days is not enough, we add a monthly export. | 📄 |
@@ -66,12 +66,12 @@ Secrets never go into the repository, email or chat. Whoever holds a key sets it
    test banner, the update section and the link.
 5. Repeat with `--incident <OBJECTID>` for a real sandbox incident.
 
-| To confirm | Why it matters |
-|---|---|
-| Liquid `{% if %}` / `{% elsif %}` works in the Send Message body | Test vs real wording in one flow |
-| From = `MG…` vs `+1…` both deliver through the A2P campaign | Which sender to configure (T2) |
-| A restricted Twilio key can create executions (and read flows) | Least privilege (T3) |
-| A restricted SendGrid key with only Mail Send can send a dynamic template | Least privilege (S4) |
-| Handlebars `{{#equals}}` works in the subject line | Test/update subject prefixes |
-| A Studio Admin user can edit and publish the flow but can't see numbers or Messaging Services | Customer access without risk to A2P (T4) |
-| How long the legacy-style text is in segments | Cost per text |
+| To confirm | Why it matters | Result |
+|---|---|---|
+| Liquid `{% if %}` / `{% elsif %}` works in the Send Message body | Test vs real wording in one flow | ✅ works (2026-12-22), but the starter flow now uses split widgets instead (DESIGN.md §10) |
+| From = `MG…` vs `+1…` both deliver through the A2P campaign | Which sender to configure (T2) | ✅ both work through the Send Message widget, 2026-12-23 |
+| A restricted Twilio key can create executions (and read flows) | Least privilege (T3) | ✅ a Restricted key read the flow and started an execution, 2026-12-22 |
+| A restricted SendGrid key with only Mail Send can send a dynamic template | Least privilege (S4) | |
+| Handlebars `{{#equals}}` works in the subject line | Test/update subject prefixes | |
+| A Studio Admin user can edit and publish the flow but can't see numbers or Messaging Services | Customer access without risk to A2P (T4) | in progress |
+| How long the legacy-style text is in segments | Cost per text | ✅ the test new-incident text (sample data) arrived as one message |

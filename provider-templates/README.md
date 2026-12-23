@@ -7,10 +7,25 @@ can edit in SendGrid and Twilio without a code change:
 | Channel | Where it lives | Template language | Starter file |
 |---|---|---|---|
 | Email | SendGrid > Email API > Dynamic Templates | Handlebars | `sendgrid/incident.html`, `sendgrid/subject.txt` |
-| Text | Twilio Console > Studio > Flows, in the Send Message widget's body | Liquid | `twilio/studio-flow.json` (import as a new flow) |
+| Text | Twilio Console > Studio > Flows: one Send Message widget per kind of message | Plain text with `{{ }}` variables | `twilio/studio-flow.json` (import as a new flow) |
 
 The same data reaches both. In SendGrid write `{{incident.River}}`. In Studio write
 `{{flow.data.incident.River}}`.
+
+**How the text flow is laid out.** The flow chooses the message; the messages just hold
+wording:
+
+- *split_event_type* sends new incidents one way and updates the other.
+- *split_new_incident_class* / *split_incident_update_class* then split on real, test and
+  automated test.
+- Six Send Message widgets hold the wording: `new_incident_real`, `new_incident_test`,
+  `new_incident_automated_test`, `incident_update_real`, `incident_update_test`,
+  `incident_update_automated_test`. To change a message, open its widget, edit the
+  **Message Body**, then **Publish** the flow (nothing changes until you publish).
+- Message text is plain text plus variables. No `{% %}` logic is needed.
+- In texts, every value is on one line: line breaks and tabs in what people typed become
+  spaces. An empty field is empty, so `Road: '{{flow.data.incident.Road}}'` shows
+  `Road: ''`.
 
 ## The data
 
@@ -18,7 +33,7 @@ The same data reaches both. In SendGrid write `{{incident.River}}`. In Studio wr
 |---|---|---|
 | `event_type` | `new_incident` / `incident_update` | |
 | `incident_class` | `real` / `test` / `automated_test` | from the incident's Type, via the tenant config |
-| `is_update`, `is_real`, `is_test`, `is_automated_test` | `true` / `false` | `is_test` is true for test and automated test. **In Studio, compare the text fields instead** (`{% if flow.data.incident_class == "test" %}`): whether Studio keeps true/false as booleans is not yet verified. |
+| `is_update`, `is_real`, `is_test`, `is_automated_test` | `true` / `false` | `is_test` is true for test and automated test. **In Studio, split on `event_type` and `incident_class` instead**: whether Studio keeps true/false as booleans is not verified. |
 | `incident_url` | `https://…/dashboard?incident=215041` | |
 | `minutes_since_created` | `0` | larger when a notification was delayed |
 | `incident.<Field>` | `incident.River_Mile` → `44.8` | every incident field by field name, as a person reads it: coded values as their names, dates as `Dec 18, 2026, 4:12 PM PST`, empty as `""`. `incident.Watershed` is the watershed's name. |

@@ -92,7 +92,7 @@ export interface FlowInfo {
 export interface FlowState {
 	name: string
 	type: string
-	transitions?: { event: string, next?: string }[]
+	transitions?: { event: string, next?: string, conditions?: { type?: string, arguments?: string[], value?: string }[] }[]
 	properties?: Record<string, unknown>
 }
 

@@ -1,7 +1,7 @@
 /*
  npm run send:test -- <slug> [--email <address>] [--sms <phone>]
                              [--incident <OBJECTID> | --update <OBJECTID>]
-                             [--as <event_type>:<class>] [--show-data]
+                             [--as <event_type>:<class>] [--from <+1… | MG…>] [--show-data]
 
  Sends ONE real message per channel to the address/number you give, through
  the tenant's real SendGrid template and Studio flow, with exactly the data the
@@ -11,6 +11,8 @@
    --update N      incident update OBJECTID N with its incident, read live
    --as K          pretend it is K, e.g. incident_update:real,
                    new_incident:automated_test (to try every template branch)
+   --from S        text from S instead of the tenant's sms.from (to try a
+                   Messaging Service SID vs the number)
    --show-data     print the template data that was sent
  Tagged with the SendGrid category "owers-send-test".
 */
@@ -21,12 +23,12 @@ import { createExecution } from '../src/providers/twilio'
 import { classify } from '../src/records/classify'
 import { loadRecord, watershedName, type LoadedRecord } from '../src/records/load'
 import { isEmail, toE164 } from '../src/recipients/phone'
-import { buildEventData, forRecipient, pickTemplate } from '../src/templates/data'
+import { buildEventData, forRecipient, pickTemplate, smsSafe } from '../src/templates/data'
 import { CLASSES, EVENT_TYPES, type EventType, type IncidentClass } from '../src/tenants/schema'
 import { loadTenantFile, requireSecret } from './lib'
 import { sampleIncident, sampleUpdate } from './sample'
 
-const USAGE = 'npm run send:test -- <slug> [--email <address>] [--sms <phone>] [--incident <OBJECTID> | --update <OBJECTID>] [--as <event_type>:<class>] [--show-data]'
+const USAGE = 'npm run send:test -- <slug> [--email <address>] [--sms <phone>] [--incident <OBJECTID> | --update <OBJECTID>] [--as <event_type>:<class>] [--from <+1… | MG…>] [--show-data]'
 const args = process.argv.slice(2)
 const tenant = loadTenantFile(args[0], USAGE)
 const opt = (name: string) => { const i = args.indexOf(`--${name}`); return i > 0 ? args[i + 1] : undefined }
@@ -111,13 +113,15 @@ if (phone) {
 	if (!tenant.sms) die(`tenants/${tenant.slug}.json has no "sms" block`)
 	const cfg = tenant.sms!
 	const flowSid = pickTemplate(cfg.studio_flow_sid, eventType, cls)
-	console.log(`\nText: Studio flow ${flowSid}, from ${cfg.from}`)
+	const from = opt('from') ?? cfg.from
+	if (!/^(\+[1-9]\d{7,14}|MG[0-9a-f]{32})$/.test(from)) die('--from must be +<digits> or MG<32 hex>')
+	console.log(`\nText: Studio flow ${flowSid}, from ${from}`)
 	try {
 		const sid = await createExecution({ keySid: cfg.api_key_sid, keySecret: requireSecret('TWILIO_API_KEY_SECRET', tenant.slug) },
-			{ flowSid, to: phone, from: cfg.from, parameters: data })
+			{ flowSid, to: phone, from, parameters: smsSafe(data) })
 		console.log(`  execution ${sid} started`)
 		console.log(`  Twilio Console > Studio > Flows > the flow > Executions > ${sid} shows each step and the message sent`)
 	} catch (e) { report(e) }
 }
 
-process.exit(failed ? 1 : 0)
+process.exitCode = failed ? 1 : 0
